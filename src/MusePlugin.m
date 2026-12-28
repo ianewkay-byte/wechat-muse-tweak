@@ -225,6 +225,8 @@
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) UIButton *button;
 @property (nonatomic, assign) CGPoint savedCenter;
+@property (nonatomic, assign) NSInteger retries;
+@property (nonatomic, assign) BOOL didToast;
 @end
 
 @implementation MuseOverlay
@@ -244,6 +246,30 @@
             return (UIWindowScene *)scene;
         }
     }
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            return (UIWindowScene *)scene;
+        }
+    }
+    return nil;
+}
+
+- (UIWindow *)currentKeyWindow {
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow) {
+                return window;
+            }
+        }
+    }
+    for (UIWindow *window in [UIApplication sharedApplication].windows) {
+        if (window.isKeyWindow) {
+            return window;
+        }
+    }
     return nil;
 }
 
@@ -254,11 +280,24 @@
     }
 
     UIWindowScene *scene = [self activeScene];
-    if (!scene) {
+    UIWindow *keyWindow = [self currentKeyWindow];
+    if (!scene && !keyWindow) {
+        if (self.retries < 30) {
+            self.retries += 1;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [[MuseOverlay shared] install];
+            });
+        }
         return;
     }
+    self.retries = 0;
 
-    MuseOverlayWindow *win = [[MuseOverlayWindow alloc] initWithWindowScene:scene];
+    MuseOverlayWindow *win;
+    if (scene) {
+        win = [[MuseOverlayWindow alloc] initWithWindowScene:scene];
+    } else {
+        win = [[MuseOverlayWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    }
     win.windowLevel = UIWindowLevelAlert - 100;
     win.backgroundColor = [UIColor clearColor];
 
@@ -304,6 +343,48 @@
 
     win.hidden = NO;
     [self layoutButton];
+    [self showLoadedToast];
+}
+
+- (void)showLoadedToast {
+    if (self.didToast || !self.button || !self.button.superview) {
+        return;
+    }
+    self.didToast = YES;
+
+    UIView *container = self.button.superview;
+    UILabel *toast = [[UILabel alloc] init];
+    toast.text = @"  Muse 已加载  ";
+    toast.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    toast.textColor = [UIColor whiteColor];
+    toast.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.72];
+    toast.layer.cornerRadius = 15;
+    toast.layer.masksToBounds = YES;
+    toast.textAlignment = NSTextAlignmentCenter;
+    toast.userInteractionEnabled = NO;
+    toast.alpha = 0;
+    [container addSubview:toast];
+
+    CGSize size = [toast sizeThatFits:CGSizeMake(280, 40)];
+    CGFloat width = size.width + 8.0;
+    CGFloat top = 60.0;
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *scene = self.window.windowScene;
+        top = (scene ? scene.statusBarManager.statusBarFrame.size.height : 44.0) + 30.0;
+    }
+    toast.frame = CGRectMake((container.bounds.size.width - width) / 2.0, top, width, 30);
+
+    [UIView animateWithDuration:0.2 animations:^{
+        toast.alpha = 1.0;
+    } completion:^(BOOL finished) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [UIView animateWithDuration:0.35 animations:^{
+                toast.alpha = 0.0;
+            } completion:^(BOOL done) {
+                [toast removeFromSuperview];
+            }];
+        });
+    }];
 }
 
 - (void)layoutButton {
@@ -356,13 +437,7 @@
 }
 
 - (UIViewController *)topViewController {
-    UIWindow *keyWindow = nil;
-    for (UIWindow *w in [UIApplication sharedApplication].windows) {
-        if (w.isKeyWindow) {
-            keyWindow = w;
-            break;
-        }
-    }
+    UIWindow *keyWindow = [self currentKeyWindow];
     if (!keyWindow) {
         return nil;
     }
@@ -394,16 +469,25 @@
 
 #pragma mark - Entry
 
+static void MuseInstallAfter(double seconds) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[MuseOverlay shared] install];
+    });
+}
+
 __attribute__((constructor))
 static void MusePluginInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                          object:nil
-                                                           queue:[NSOperationQueue mainQueue]
-                                                      usingBlock:^(NSNotification *note) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [[MuseOverlay shared] install];
-            });
-        }];
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        void (^handler)(NSNotification *) = ^(NSNotification *note) {
+            MuseInstallAfter(0.3);
+        };
+        [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:handler];
+        [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:handler];
+        [center addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:handler];
+        [center addObserverForName:UISceneDidActivateNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:handler];
+
+        MuseInstallAfter(1.0);
+        MuseInstallAfter(2.5);
     });
 }
