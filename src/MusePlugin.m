@@ -28,7 +28,7 @@
 
     WKWebView *webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
     webView.navigationDelegate = self;
-    webView.uiDelegate = self;
+    webView.UIDelegate = self;
     webView.allowsBackForwardNavigationGestures = YES;
 
     NSString *version = [[UIDevice currentDevice] systemVersion];
