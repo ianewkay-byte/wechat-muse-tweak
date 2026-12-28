@@ -21,7 +21,7 @@ jobs:
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$SDK" -fobjc-arc -dynamiclib \
-            -framework UIKit -framework WebKit -framework Foundation -framework QuartzCore \
+            -framework UIKit -framework WebKit -framework Foundation -framework QuartzCore -framework CoreGraphics \
             -install_name @executable_path/Frameworks/MusePlugin.dylib \
             -o MusePlugin.dylib src/MusePlugin.m
           ls -lh MusePlugin.dylib
