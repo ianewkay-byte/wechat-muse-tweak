@@ -1,0 +1,52 @@
+name: Build Muse WeChat Tweak
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode
+        run: xcodebuild -version
+
+      - name: Build dylib
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$SDK" -fobjc-arc -dynamiclib \
+            -framework UIKit -framework WebKit -framework Foundation -framework QuartzCore \
+            -install_name @executable_path/Frameworks/MusePlugin.dylib \
+            -o MusePlugin.dylib src/MusePlugin.m
+          ls -lh MusePlugin.dylib
+          file MusePlugin.dylib
+
+      - name: Package deb
+        run: |
+          python3 scripts/make_deb.py
+          ls -lh *.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muse-wechat-tweak
+          path: |
+            MusePlugin.dylib
+            MusePlugin.plist
+            *.deb
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          TAG="muse-wechat-v1.0.${RUN_NUMBER}"
+          gh release create "$TAG" MusePlugin.dylib MusePlugin.plist com.yg.museplugin_1.0.0_iphoneos-arm64.deb com.yg.museplugin-rootless_1.0.0_iphoneos-arm64.deb \
+            --title "微信 Muse 插件 $TAG" \
+            --notes "微信内 Muse(meta.ai) 悬浮球插件：dylib（TrollFools 注入 / Sideloadly 注入 / 越狱 deb）。" \
+            --latest
