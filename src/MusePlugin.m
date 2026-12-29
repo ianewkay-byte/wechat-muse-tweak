@@ -384,7 +384,7 @@ static NSString *const kMuseShowHeaderJS =
 @property (nonatomic, strong) UIButton *closeButton;
 @property (nonatomic, strong) UIButton *expandButton;
 @property (nonatomic, strong) UIButton *settingsButton;
-@property (nonatomic, strong) UIButton *newButton;
+@property (nonatomic, strong) UIButton *plusButton;
 @property (nonatomic, strong) UIScrollView *chipScroll;
 @property (nonatomic, strong) UIStackView *chipStack;
 @property (nonatomic, strong) UIView *resizeGrip;
@@ -461,12 +461,12 @@ static NSString *const kMuseShowHeaderJS =
     [header addSubview:settings];
     self.settingsButton = settings;
 
-    UIButton *newButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [newButton setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];
-    newButton.tintColor = [UIColor labelColor];
-    [newButton addTarget:self action:@selector(newTapped) forControlEvents:UIControlEventTouchUpInside];
-    [header addSubview:newButton];
-    self.newButton = newButton;
+    UIButton *plusButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [plusButton setImage:[UIImage systemImageNamed:@"plus"] forState:UIControlStateNormal];
+    plusButton.tintColor = [UIColor labelColor];
+    [plusButton addTarget:self action:@selector(newTapped) forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:plusButton];
+    self.plusButton = plusButton;
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleHeaderPan:)];
     [header addGestureRecognizer:pan];
@@ -593,7 +593,7 @@ static NSString *const kMuseShowHeaderJS =
     self.closeButton.frame = CGRectMake(4, 5, 34, 34);
     self.expandButton.frame = CGRectMake(w - 40, 5, 34, 34);
     self.settingsButton.frame = CGRectMake(w - 74, 5, 34, 34);
-    self.newButton.frame = CGRectMake(w - 108, 5, 34, 34);
+    self.plusButton.frame = CGRectMake(w - 108, 5, 34, 34);
     self.titleLabel.frame = CGRectMake(42, 0, MAX(10.0, w - 42.0 - 112.0), 44.0);
 
     self.chipScroll.frame = CGRectMake(0, 44.0, w, 38.0);
@@ -804,7 +804,7 @@ static NSString *const kMuseShowHeaderJS =
             completionHandler:(void (^)(NSArray<NSURL *> *))completionHandler {
     self.fileCompletion = completionHandler;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initWithForOpeningContentTypes:@[UTType.image, UTType.movie, UTType.data]
+        initWithForOpeningContentTypes:@[[UTType image], [UTType movie], [UTType data]]
                                asCopy:YES];
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
