@@ -2,22 +2,18 @@
 #import <objc/message.h>
 #import <WebKit/WebKit.h>
 #import <PhotosUI/PhotosUI.h>
+#import <ImageIO/ImageIO.h>
 
 static NSString *const kMuseSettingsChanged = @"MuseSettingsChanged";
 
 #pragma mark - Settings
 
 @interface MuseSettings : NSObject
-@property (nonatomic, assign) NSInteger iconType; // 0 sparkles, 1 emoji, 2 image
-@property (nonatomic, copy) NSString *emoji;
-@property (nonatomic, assign) NSInteger shape; // 0 circle, 1 rounded, 2 square
-@property (nonatomic, assign) CGFloat iconSize; // 44...72
 + (instancetype)shared;
-- (void)save;
-- (NSString *)imagePath;
-- (UIImage *)customImage;
-- (void)saveImage:(UIImage *)image;
-- (void)resetAll;
+- (NSString *)iconPath;
+- (NSData *)iconData;
+- (void)saveIconData:(NSData *)data;
+- (void)clearIcon;
 @end
 
 @implementation MuseSettings
@@ -27,90 +23,86 @@ static NSString *const kMuseSettingsChanged = @"MuseSettingsChanged";
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         instance = [[MuseSettings alloc] init];
-        [instance load];
     });
     return instance;
 }
 
-- (void)load {
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    self.iconType = [defaults integerForKey:@"MuseIconType"];
-    self.emoji = [defaults stringForKey:@"MuseIconEmoji"];
-    if (self.emoji.length == 0) {
-        self.emoji = @"✨";
-    }
-    self.shape = [defaults integerForKey:@"MuseIconShape"];
-    self.iconSize = [defaults doubleForKey:@"MuseIconSize"];
-    if (self.iconSize < 40.0) {
-        self.iconSize = 56.0;
-    }
-}
-
-- (void)save {
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    [defaults setInteger:self.iconType forKey:@"MuseIconType"];
-    [defaults setObject:self.emoji forKey:@"MuseIconEmoji"];
-    [defaults setInteger:self.shape forKey:@"MuseIconShape"];
-    [defaults setDouble:self.iconSize forKey:@"MuseIconSize"];
-    [defaults synchronize];
-    [[NSNotificationCenter defaultCenter] postNotificationName:kMuseSettingsChanged object:nil];
-}
-
-- (NSString *)imagePath {
+- (NSString *)iconPath {
     NSString *library = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject];
     NSString *dir = [library stringByAppendingPathComponent:@"MusePlugin"];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    return [dir stringByAppendingPathComponent:@"icon.png"];
+    return [dir stringByAppendingPathComponent:@"icon"];
 }
 
-- (UIImage *)customImage {
-    return [UIImage imageWithContentsOfFile:[self imagePath]];
+- (NSData *)iconData {
+    return [NSData dataWithContentsOfFile:[self iconPath]];
 }
 
-- (void)saveImage:(UIImage *)image {
-    if (!image) {
-        [[NSFileManager defaultManager] removeItemAtPath:[self imagePath] error:nil];
+- (void)saveIconData:(NSData *)data {
+    if (data.length == 0) {
+        [self clearIcon];
         return;
     }
-    CGFloat maxSide = 300.0;
-    CGFloat scale = MIN(1.0, maxSide / MAX(image.size.width, image.size.height));
-    CGSize target = CGSizeMake(image.size.width * scale, image.size.height * scale);
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:target];
-    UIImage *scaled = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        [image drawInRect:CGRectMake(0, 0, target.width, target.height)];
-    }];
-    NSData *data = UIImagePNGRepresentation(scaled);
-    [data writeToFile:[self imagePath] atomically:YES];
+    [data writeToFile:[self iconPath] atomically:YES];
+    [[NSNotificationCenter defaultCenter] postNotificationName:kMuseSettingsChanged object:nil];
 }
 
-- (void)resetAll {
-    self.iconType = 0;
-    self.emoji = @"✨";
-    self.shape = 0;
-    self.iconSize = 56.0;
-    [self saveImage:nil];
-    [self save];
+- (void)clearIcon {
+    [[NSFileManager defaultManager] removeItemAtPath:[self iconPath] error:nil];
+    [[NSNotificationCenter defaultCenter] postNotificationName:kMuseSettingsChanged object:nil];
 }
 
 @end
 
-static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
-    if (text.length == 0) {
-        text = @"✨";
+static NSTimeInterval MuseGIFDelay(CGImageSourceRef source, size_t index) {
+    NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, index, NULL));
+    NSDictionary *gif = properties[(__bridge NSString *)kCGImagePropertyGIFDictionary];
+    if (!gif) {
+        return 0.1;
     }
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size)];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
-        style.alignment = NSTextAlignmentCenter;
-        UIFont *font = [UIFont systemFontOfSize:size * 0.56];
-        NSDictionary *attributes = @{
-            NSFontAttributeName: font,
-            NSParagraphStyleAttributeName: style,
-            NSForegroundColorAttributeName: [UIColor whiteColor]
-        };
-        CGSize textSize = [text sizeWithAttributes:attributes];
-        [text drawInRect:CGRectMake(0, (size - textSize.height) / 2.0, size, textSize.height) withAttributes:attributes];
-    }];
+    NSNumber *delay = gif[(__bridge NSString *)kCGImagePropertyGIFUnclampedDelayTime];
+    if (!delay || delay.doubleValue <= 0.0) {
+        delay = gif[(__bridge NSString *)kCGImagePropertyGIFDelayTime];
+    }
+    if (!delay || delay.doubleValue <= 0.0) {
+        return 0.1;
+    }
+    return MAX(delay.doubleValue, 0.02);
+}
+
+static UIImage *MuseImageFromData(NSData *data) {
+    if (data.length == 0) {
+        return nil;
+    }
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (!source) {
+        return [UIImage imageWithData:data];
+    }
+    size_t count = CGImageSourceGetCount(source);
+    if (count <= 1) {
+        UIImage *image = [UIImage imageWithData:data];
+        CFRelease(source);
+        return image;
+    }
+    NSMutableArray<UIImage *> *frames = [NSMutableArray array];
+    NSTimeInterval total = 0;
+    for (size_t i = 0; i < count; i++) {
+        CGImageRef cgImage = CGImageSourceCreateImageAtIndex(source, i, NULL);
+        if (!cgImage) {
+            continue;
+        }
+        [frames addObject:[UIImage imageWithCGImage:cgImage]];
+        CGImageRelease(cgImage);
+        total += MuseGIFDelay(source, i);
+    }
+    CFRelease(source);
+    if (frames.count == 0) {
+        return nil;
+    }
+    if (total <= 0) {
+        total = frames.count * 0.1;
+    }
+    return [UIImage animatedImageWithImages:frames duration:total];
 }
 
 #pragma mark - Fullscreen browser
@@ -440,14 +432,11 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
 
 #pragma mark - Settings screen
 
-@interface MuseSettingsViewController : UIViewController <PHPickerViewControllerDelegate, UITextFieldDelegate>
+@interface MuseSettingsViewController : UIViewController <PHPickerViewControllerDelegate>
 @property (nonatomic, strong) UIBarButtonItem *doneItem;
-@property (nonatomic, strong) UISegmentedControl *typeControl;
-@property (nonatomic, strong) UITextField *emojiField;
-@property (nonatomic, strong) UIButton *pickButton;
-@property (nonatomic, strong) UISegmentedControl *shapeControl;
-@property (nonatomic, strong) UISlider *sizeSlider;
-@property (nonatomic, strong) UILabel *sizeLabel;
+@property (nonatomic, strong) UIImageView *previewView;
+@property (nonatomic, strong) UILabel *stateLabel;
+@property (nonatomic, strong) UIButton *clearButton;
 @end
 
 @implementation MuseSettingsViewController
@@ -456,6 +445,7 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.title = @"Muse 插件设置";
+
     self.doneItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(doneTapped)];
     self.navigationItem.rightBarButtonItem = self.doneItem;
 
@@ -481,84 +471,59 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
         [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24.0]
     ]];
 
-    MuseSettings *settings = [MuseSettings shared];
+    UILabel *caption = [self labelWithText:@"悬浮图标" font:[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold] color:[UIColor secondaryLabelColor]];
 
-    UILabel *iconCaption = [self caption:@"浮窗图标"];
+    UIView *previewBox = [[UIView alloc] init];
+    UIImageView *preview = [[UIImageView alloc] init];
+    preview.translatesAutoresizingMaskIntoConstraints = NO;
+    preview.contentMode = UIViewContentModeScaleAspectFit;
+    [previewBox addSubview:preview];
+    self.previewView = preview;
 
-    UISegmentedControl *typeControl = [[UISegmentedControl alloc] initWithItems:@[@"默认", @"Emoji", @"图片"]];
-    typeControl.selectedSegmentIndex = MIN(MAX(settings.iconType, 0), 2);
-    [typeControl addTarget:self action:@selector(typeChanged:) forControlEvents:UIControlEventValueChanged];
-    self.typeControl = typeControl;
+    [NSLayoutConstraint activateConstraints:@[
+        [preview.centerXAnchor constraintEqualToAnchor:previewBox.centerXAnchor],
+        [preview.topAnchor constraintEqualToAnchor:previewBox.topAnchor constant:4.0],
+        [preview.bottomAnchor constraintEqualToAnchor:previewBox.bottomAnchor constant:-4.0],
+        [preview.widthAnchor constraintEqualToConstant:72.0],
+        [preview.heightAnchor constraintEqualToConstant:72.0],
+        [previewBox.heightAnchor constraintEqualToConstant:92.0]
+    ]];
 
-    UITextField *emojiField = [[UITextField alloc] init];
-    emojiField.borderStyle = UITextBorderStyleRoundedRect;
-    emojiField.placeholder = @"输入一个 emoji 或 1~2 个字";
-    emojiField.text = settings.emoji;
-    emojiField.font = [UIFont systemFontOfSize:22];
-    emojiField.textAlignment = NSTextAlignmentCenter;
-    emojiField.returnKeyType = UIReturnKeyDone;
-    emojiField.delegate = self;
-    [emojiField addTarget:self action:@selector(emojiChanged:) forControlEvents:UIControlEventEditingChanged];
-    self.emojiField = emojiField;
+    UILabel *state = [self labelWithText:@"未选择图片" font:[UIFont systemFontOfSize:13] color:[UIColor secondaryLabelColor]];
+    state.textAlignment = NSTextAlignmentCenter;
+    self.stateLabel = state;
 
     UIButton *pick = [UIButton buttonWithType:UIButtonTypeSystem];
-    [pick setTitle:@"从相册选择图片…" forState:UIControlStateNormal];
-    [pick addTarget:self action:@selector(pickImage) forControlEvents:UIControlEventTouchUpInside];
+    [pick setTitle:@"选择图片（PNG / GIF）" forState:UIControlStateNormal];
     pick.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
     pick.contentEdgeInsets = UIEdgeInsetsMake(8, 0, 8, 0);
-    self.pickButton = pick;
+    [pick addTarget:self action:@selector(pickImage) forControlEvents:UIControlEventTouchUpInside];
 
-    [stack addArrangedSubview:[self cardWithViews:@[iconCaption, typeControl, emojiField, pick]]];
+    UIButton *clear = [UIButton buttonWithType:UIButtonTypeSystem];
+    [clear setTitle:@"清除图片" forState:UIControlStateNormal];
+    [clear setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
+    clear.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    clear.contentEdgeInsets = UIEdgeInsetsMake(8, 0, 8, 0);
+    [clear addTarget:self action:@selector(clearImage) forControlEvents:UIControlEventTouchUpInside];
+    self.clearButton = clear;
 
-    UILabel *shapeCaption = [self caption:@"形状"];
-    UISegmentedControl *shapeControl = [[UISegmentedControl alloc] initWithItems:@[@"圆形", @"圆角", @"方形"]];
-    shapeControl.selectedSegmentIndex = MIN(MAX(settings.shape, 0), 2);
-    [shapeControl addTarget:self action:@selector(shapeChanged:) forControlEvents:UIControlEventValueChanged];
-    self.shapeControl = shapeControl;
-    [stack addArrangedSubview:[self cardWithViews:@[shapeCaption, shapeControl]]];
-
-    UILabel *sizeCaption = [self caption:@"大小"];
-    UISlider *slider = [[UISlider alloc] init];
-    slider.minimumValue = 44.0;
-    slider.maximumValue = 72.0;
-    slider.value = settings.iconSize;
-    [slider addTarget:self action:@selector(sizeChanged:) forControlEvents:UIControlEventValueChanged];
-    self.sizeSlider = slider;
-
-    UILabel *sizeLabel = [[UILabel alloc] init];
-    sizeLabel.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightMedium];
-    sizeLabel.textColor = [UIColor secondaryLabelColor];
-    sizeLabel.textAlignment = NSTextAlignmentRight;
-    sizeLabel.text = [NSString stringWithFormat:@"%.0f pt", settings.iconSize];
-    [sizeLabel.widthAnchor constraintEqualToConstant:56.0].active = YES;
-    self.sizeLabel = sizeLabel;
-
-    UIStackView *sizeRow = [[UIStackView alloc] initWithArrangedSubviews:@[slider, sizeLabel]];
-    sizeRow.axis = UILayoutConstraintAxisHorizontal;
-    sizeRow.spacing = 12.0;
-    sizeRow.alignment = UIStackViewAlignmentCenter;
-    [stack addArrangedSubview:[self cardWithViews:@[sizeCaption, sizeRow]]];
-
-    UIButton *reset = [UIButton buttonWithType:UIButtonTypeSystem];
-    [reset setTitle:@"恢复默认" forState:UIControlStateNormal];
-    [reset setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
-    reset.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
-    reset.contentEdgeInsets = UIEdgeInsetsMake(8, 0, 8, 0);
-    [reset addTarget:self action:@selector(resetTapped) forControlEvents:UIControlEventTouchUpInside];
-    [stack addArrangedSubview:[self cardWithViews:@[reset]]];
+    [stack addArrangedSubview:[self cardWithViews:@[caption, previewBox, state, pick, clear]]];
 
     UILabel *footer = [[UILabel alloc] init];
-    footer.text = @"提示：长按微信里的悬浮球也能打开这个设置页。点击悬浮球会以悬浮小窗打开 Muse，小窗顶部可拖动、可全屏。";
+    footer.text = @"支持透明 PNG 和动态 GIF，按原图显示（不裁剪、不加圆形底）。未选择时用默认图标。\n\n提示：长按悬浮球可打开本设置页；点悬浮球会以悬浮小窗打开 Muse。";
     footer.font = [UIFont systemFontOfSize:12];
     footer.textColor = [UIColor secondaryLabelColor];
     footer.numberOfLines = 0;
     [stack addArrangedSubview:footer];
+
+    [self refreshPreview];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     BOOL pushed = self.navigationController.viewControllers.count > 1;
     self.navigationItem.rightBarButtonItem = pushed ? nil : self.doneItem;
+    [self refreshPreview];
 }
 
 - (void)doneTapped {
@@ -569,11 +534,12 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
     }
 }
 
-- (UILabel *)caption:(NSString *)text {
+- (UILabel *)labelWithText:(NSString *)text font:(UIFont *)font color:(UIColor *)color {
     UILabel *label = [[UILabel alloc] init];
     label.text = text;
-    label.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    label.textColor = [UIColor secondaryLabelColor];
+    label.font = font;
+    label.textColor = color;
+    label.numberOfLines = 0;
     return label;
 }
 
@@ -598,39 +564,17 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
     return card;
 }
 
-- (void)typeChanged:(UISegmentedControl *)sender {
-    [MuseSettings shared].iconType = sender.selectedSegmentIndex;
-    [[MuseSettings shared] save];
-}
-
-- (void)emojiChanged:(UITextField *)field {
-    [MuseSettings shared].emoji = field.text;
-    [[MuseSettings shared] save];
-}
-
-- (void)shapeChanged:(UISegmentedControl *)sender {
-    [MuseSettings shared].shape = sender.selectedSegmentIndex;
-    [[MuseSettings shared] save];
-}
-
-- (void)sizeChanged:(UISlider *)slider {
-    [MuseSettings shared].iconSize = round(slider.value);
-    self.sizeLabel.text = [NSString stringWithFormat:@"%.0f pt", slider.value];
-    [[MuseSettings shared] save];
-}
-
-- (void)resetTapped {
-    [[MuseSettings shared] resetAll];
-    [self syncControls];
-}
-
-- (void)syncControls {
-    MuseSettings *settings = [MuseSettings shared];
-    self.typeControl.selectedSegmentIndex = MIN(MAX(settings.iconType, 0), 2);
-    self.emojiField.text = settings.emoji;
-    self.shapeControl.selectedSegmentIndex = MIN(MAX(settings.shape, 0), 2);
-    self.sizeSlider.value = settings.iconSize;
-    self.sizeLabel.text = [NSString stringWithFormat:@"%.0f pt", settings.iconSize];
+- (void)refreshPreview {
+    NSData *data = [[MuseSettings shared] iconData];
+    if (data.length == 0) {
+        self.previewView.image = nil;
+        self.stateLabel.text = @"未选择图片（使用默认图标）";
+        self.clearButton.enabled = NO;
+    } else {
+        self.previewView.image = MuseImageFromData(data);
+        self.stateLabel.text = @"已选择自定义图标";
+        self.clearButton.enabled = YES;
+    }
 }
 
 - (void)pickImage {
@@ -642,32 +586,31 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
     [self presentViewController:picker animated:YES completion:nil];
 }
 
+- (void)clearImage {
+    [[MuseSettings shared] clearIcon];
+    [self refreshPreview];
+}
+
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
     [picker dismissViewControllerAnimated:YES completion:nil];
     if (results.count == 0) {
         return;
     }
     NSItemProvider *provider = results.firstObject.itemProvider;
-    if (![provider canLoadObjectOfClass:[UIImage class]]) {
-        return;
+    NSString *typeIdentifier = provider.registeredTypeIdentifiers.firstObject;
+    if (typeIdentifier.length == 0) {
+        typeIdentifier = @"public.image";
     }
     __weak typeof(self) weakSelf = self;
-    [provider loadObjectOfClass:[UIImage class] completionHandler:^(id<NSItemProviderReading> object, NSError *error) {
-        if (![object isKindOfClass:[UIImage class]]) {
+    [provider loadDataRepresentationForTypeIdentifier:typeIdentifier completionHandler:^(NSData *data, NSError *error) {
+        if (data.length == 0) {
             return;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            [[MuseSettings shared] saveImage:(UIImage *)object];
-            [MuseSettings shared].iconType = 2;
-            [[MuseSettings shared] save];
-            [weakSelf syncControls];
+            [[MuseSettings shared] saveIconData:data];
+            [weakSelf refreshPreview];
         });
     }];
-}
-
-- (BOOL)textFieldShouldReturn:(UITextField *)textField {
-    [textField resignFirstResponder];
-    return YES;
 }
 
 @end
@@ -726,6 +669,7 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) UIButton *button;
 @property (nonatomic, strong) CAGradientLayer *gradient;
+@property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, assign) CGPoint savedCenter;
 @property (nonatomic, assign) NSInteger retries;
 @property (nonatomic, assign) BOOL didToast;
@@ -848,6 +792,13 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
     [root.view addSubview:button];
     self.button = button;
 
+    UIImageView *iconView = [[UIImageView alloc] init];
+    iconView.contentMode = UIViewContentModeScaleAspectFit;
+    iconView.userInteractionEnabled = NO;
+    iconView.frame = button.bounds;
+    [button addSubview:iconView];
+    self.iconView = iconView;
+
     CGSize screen = [UIScreen mainScreen].bounds.size;
     self.savedCenter = CGPointMake(screen.width - 44.0, screen.height * 0.6);
 
@@ -867,50 +818,33 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
     if (!self.button) {
         return;
     }
-    MuseSettings *settings = [MuseSettings shared];
-    CGFloat size = settings.iconSize;
-    if (size < 44.0) {
-        size = 44.0;
-    }
-    if (size > 72.0) {
-        size = 72.0;
-    }
+    const CGFloat size = 56.0;
+    self.button.bounds = CGRectMake(0, 0, size, size);
+    self.iconView.frame = self.button.bounds;
 
-    CGRect bounds = CGRectMake(0, 0, size, size);
-    self.button.bounds = bounds;
+    NSData *data = [[MuseSettings shared] iconData];
+    UIImage *image = data.length > 0 ? MuseImageFromData(data) : nil;
 
-    CGFloat radius;
-    if (settings.shape == 0) {
-        radius = size / 2.0;
-    } else if (settings.shape == 1) {
-        radius = size * 0.26;
-    } else {
-        radius = 6.0;
-    }
-    self.button.layer.cornerRadius = radius;
-    self.gradient.frame = bounds;
-    self.gradient.cornerRadius = radius;
-
-    self.button.tintColor = [UIColor whiteColor];
-
-    if (settings.iconType == 1) {
-        UIImage *emojiImage = MuseEmojiImage(settings.emoji, size);
-        [self.button setBackgroundImage:nil forState:UIControlStateNormal];
-        [self.button setImage:[emojiImage imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] forState:UIControlStateNormal];
-    } else if (settings.iconType == 2) {
-        UIImage *image = [settings customImage];
+    if (image) {
+        self.gradient.hidden = YES;
+        self.button.layer.cornerRadius = 0.0;
+        self.button.layer.masksToBounds = NO;
+        self.button.backgroundColor = [UIColor clearColor];
         [self.button setImage:nil forState:UIControlStateNormal];
-        if (image) {
-            [self.button setBackgroundImage:image forState:UIControlStateNormal];
-        } else {
-            [self.button setBackgroundImage:nil forState:UIControlStateNormal];
-            [self.button setImage:[UIImage systemImageNamed:@"photo"] forState:UIControlStateNormal];
-        }
+        self.iconView.hidden = NO;
+        self.iconView.image = image;
     } else {
-        [self.button setBackgroundImage:nil forState:UIControlStateNormal];
+        self.gradient.hidden = NO;
+        self.gradient.frame = self.button.bounds;
+        self.gradient.cornerRadius = size / 2.0;
+        self.button.layer.cornerRadius = size / 2.0;
+        self.button.layer.masksToBounds = YES;
+        self.button.backgroundColor = [UIColor clearColor];
+        self.iconView.hidden = YES;
+        self.iconView.image = nil;
+        self.button.tintColor = [UIColor whiteColor];
         [self.button setImage:[UIImage systemImageNamed:@"sparkles"] forState:UIControlStateNormal];
     }
-    self.button.imageView.contentMode = UIViewContentModeScaleAspectFit;
 
     [self layoutButton];
 }

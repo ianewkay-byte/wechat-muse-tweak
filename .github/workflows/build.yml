@@ -21,7 +21,7 @@ jobs:
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$SDK" -fobjc-arc -dynamiclib \
-            -framework UIKit -framework WebKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework PhotosUI \
+            -framework UIKit -framework WebKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework PhotosUI -framework ImageIO \
             -install_name @executable_path/Frameworks/MusePlugin.dylib \
             -o MusePlugin.dylib src/MusePlugin.m
           ls -lh MusePlugin.dylib
@@ -46,7 +46,7 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           TAG="muse-wechat-v1.0.${RUN_NUMBER}"
-          gh release create "$TAG" MusePlugin.dylib MusePlugin.plist com.yg.museplugin_1.0.3_iphoneos-arm64.deb com.yg.museplugin-rootless_1.0.3_iphoneos-arm64.deb \
+          gh release create "$TAG" MusePlugin.dylib MusePlugin.plist com.yg.museplugin_1.0.4_iphoneos-arm64.deb com.yg.museplugin-rootless_1.0.4_iphoneos-arm64.deb \
             --title "微信 Muse 插件 $TAG" \
             --notes "微信内 Muse(meta.ai) 悬浮球插件：dylib（TrollFools 注入 / Sideloadly 注入 / 越狱 deb）。" \
             --latest
