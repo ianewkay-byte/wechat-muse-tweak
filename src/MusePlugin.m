@@ -804,7 +804,7 @@ static NSString *const kMuseShowHeaderJS =
             completionHandler:(void (^)(NSArray<NSURL *> *))completionHandler {
     self.fileCompletion = completionHandler;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-        initWithForOpeningContentTypes:@[[UTType image], [UTType movie], [UTType data]]
+        initForOpeningContentTypes:@[UTTypeImage, UTTypeMovie, UTTypeData]
                                asCopy:YES];
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
