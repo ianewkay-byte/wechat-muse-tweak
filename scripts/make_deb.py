@@ -6,7 +6,7 @@ import tarfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 PKG = "com.yg.museplugin"
 DYLIB = os.path.join(ROOT, "MusePlugin.dylib")
 PLIST = os.path.join(ROOT, "MusePlugin.plist")

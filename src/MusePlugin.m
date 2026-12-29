@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <WebKit/WebKit.h>
 #import <PhotosUI/PhotosUI.h>
 
@@ -440,6 +441,7 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
 #pragma mark - Settings screen
 
 @interface MuseSettingsViewController : UIViewController <PHPickerViewControllerDelegate, UITextFieldDelegate>
+@property (nonatomic, strong) UIBarButtonItem *doneItem;
 @property (nonatomic, strong) UISegmentedControl *typeControl;
 @property (nonatomic, strong) UITextField *emojiField;
 @property (nonatomic, strong) UIButton *pickButton;
@@ -454,7 +456,8 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.title = @"Muse 插件设置";
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(doneTapped)];
+    self.doneItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(doneTapped)];
+    self.navigationItem.rightBarButtonItem = self.doneItem;
 
     UIScrollView *scroll = [[UIScrollView alloc] init];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -552,8 +555,18 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
     [stack addArrangedSubview:footer];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    BOOL pushed = self.navigationController.viewControllers.count > 1;
+    self.navigationItem.rightBarButtonItem = pushed ? nil : self.doneItem;
+}
+
 - (void)doneTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    if (self.navigationController.viewControllers.count > 1) {
+        [self.navigationController popViewControllerAnimated:YES];
+    } else {
+        [self dismissViewControllerAnimated:YES completion:nil];
+    }
 }
 
 - (UILabel *)caption:(NSString *)text {
@@ -1110,6 +1123,74 @@ static UIImage *MuseEmojiImage(NSString *text, CGFloat size) {
 
 @end
 
+#pragma mark - WCPlugins registration
+
+static BOOL gMuseWCPluginsRegistered = NO;
+
+static BOOL MuseRegisterWCPlugins(void) {
+    if (gMuseWCPluginsRegistered) {
+        return YES;
+    }
+    Class managerClass = NSClassFromString(@"WCPluginsMgr");
+    if (!managerClass) {
+        return NO;
+    }
+
+    id manager = nil;
+    BOOL rewriteVariant = NO;
+    SEL sharedMgrSelector = NSSelectorFromString(@"sharedMgr");
+    SEL sharedInstanceSelector = NSSelectorFromString(@"sharedInstance");
+    if ([managerClass respondsToSelector:sharedMgrSelector]) {
+        manager = ((id (*)(id, SEL))objc_msgSend)((id)managerClass, sharedMgrSelector);
+        rewriteVariant = YES;
+    } else if ([managerClass respondsToSelector:sharedInstanceSelector]) {
+        manager = ((id (*)(id, SEL))objc_msgSend)((id)managerClass, sharedInstanceSelector);
+    }
+    if (!manager) {
+        return NO;
+    }
+
+    SEL registerSelector = NSSelectorFromString(@"registerControllerWithTitle:version:controller:");
+    if (![manager respondsToSelector:registerSelector]) {
+        return NO;
+    }
+
+    id controllerArgument = nil;
+    if (rewriteVariant) {
+        controllerArgument = [[MuseSettingsViewController alloc] init];
+    } else {
+        controllerArgument = @"MuseSettingsViewController";
+    }
+
+    NSMethodSignature *signature = [manager methodSignatureForSelector:registerSelector];
+    if (!signature) {
+        return NO;
+    }
+    NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+    invocation.target = manager;
+    invocation.selector = registerSelector;
+    NSString *title = @"Muse";
+    NSString *version = @"1.0.3";
+    [invocation setArgument:&title atIndex:2];
+    [invocation setArgument:&version atIndex:3];
+    [invocation setArgument:&controllerArgument atIndex:4];
+    [invocation invoke];
+
+    gMuseWCPluginsRegistered = YES;
+    return YES;
+}
+
+static void MuseRegisterWCPluginsWithRetry(NSInteger attempt) {
+    if (MuseRegisterWCPlugins()) {
+        return;
+    }
+    if (attempt < 30) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            MuseRegisterWCPluginsWithRetry(attempt + 1);
+        });
+    }
+}
+
 #pragma mark - Entry
 
 static void MuseInstallAfter(double seconds) {
@@ -1124,6 +1205,7 @@ static void MusePluginInit(void) {
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         void (^handler)(NSNotification *) = ^(NSNotification *note) {
             MuseInstallAfter(0.3);
+            MuseRegisterWCPluginsWithRetry(0);
         };
         [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:handler];
         [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:handler];
@@ -1132,5 +1214,6 @@ static void MusePluginInit(void) {
 
         MuseInstallAfter(1.0);
         MuseInstallAfter(2.5);
+        MuseRegisterWCPluginsWithRetry(0);
     });
 }
